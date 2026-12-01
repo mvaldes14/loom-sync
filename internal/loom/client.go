@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 )
@@ -78,7 +80,8 @@ func (c *Client) Call(ctx context.Context, op string, in, out any) error {
 	return last
 }
 func (c *Client) Upsert(ctx context.Context, uri, title, content string) (Result, error) {
-	in := map[string]any{"org": c.Org, "namespace": c.Namespace, "source_uri": uri, "title": title, "content": content, "source_class": "imported", "metadata": map[string]string{"source": "Obsidian", "publisher": "loom-sync", "relative_path": strings.TrimPrefix(uri, "obsidian://vault/"), "content_checksum": fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}}
+	rel := strings.TrimPrefix(uri, "obsidian://vault/")
+	in := map[string]any{"org": c.Org, "namespace": c.Namespace, "source_uri": uri, "title": title, "content": content, "original_bytes_b64": base64.StdEncoding.EncodeToString([]byte(content)), "original_filename": path.Base(rel), "blob_content_type": "text/markdown", "source_class": "imported", "metadata": map[string]string{"source": "Obsidian", "publisher": "loom-sync", "relative_path": rel, "content_checksum": fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}}
 	var out Result
 	e := c.Call(ctx, "knowledge.upsert", in, &out)
 	return out, e

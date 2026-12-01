@@ -25,6 +25,9 @@ func TestUpsertRequestAndRetry(t *testing.T) {
 		if body["source_uri"] != "obsidian://vault/a.md" {
 			t.Errorf("uri %v", body["source_uri"])
 		}
+		if body["original_filename"] != "a.md" || body["blob_content_type"] != "text/markdown" || body["original_bytes_b64"] != "IyBB" {
+			t.Errorf("original Markdown not preserved: %+v", body)
+		}
 		if n == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

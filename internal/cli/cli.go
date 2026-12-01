@@ -116,6 +116,7 @@ func root() *cobra.Command {
 		return nil
 	}})
 	r.AddCommand(&cobra.Command{Use: "push", RunE: func(cmd *cobra.Command, _ []string) error {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Scanning vault for approved Markdown documents...")
 		x, e := scan()
 		if e != nil {
 			return e
@@ -133,27 +134,47 @@ func root() *cobra.Command {
 			}
 		}
 		c := loom.New(os.Getenv("LOOM_URL"), os.Getenv("LOOM_API_KEY"), os.Getenv("LOOM_ORG"), os.Getenv("LOOM_NAMESPACE"))
-		failed := false
+		pending := 0
 		for _, d := range x.Documents {
 			old, ok := s.Entries[d.Path]
+			if !ok || old.Hash != d.Hash {
+				pending++
+			}
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scan complete: %d approved, %d pending upload, %d unchanged.\n", len(x.Documents), pending, len(x.Documents)-pending)
+		failed := false
+		uploaded, unchanged := 0, 0
+		for i, d := range x.Documents {
+			old, ok := s.Entries[d.Path]
 			if ok && old.Hash == d.Hash {
+				unchanged++
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Unchanged: %s\n", i+1, len(x.Documents), d.Path)
 				continue
 			}
 			if dry {
-				fmt.Println("Would publish", d.Path)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Would publish: %s\n", i+1, len(x.Documents), d.Path)
 				continue
 			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Uploading: %s\n", i+1, len(x.Documents), d.Path)
 			out, e := c.Upsert(cmd.Context(), d.SourceURI, d.Title, d.Content)
 			if e != nil {
-				fmt.Fprintln(os.Stderr, d.Path, e)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Upload failed: %s: %v\n", d.Path, e)
 				failed = true
 				continue
 			}
 			s.Entries[d.Path] = state.Entry{Path: d.Path, SourceURI: d.SourceURI, DocumentID: out.DocID, Hash: d.Hash, SyncedAt: time.Now().UTC()}
 			if e = state.Save(p, s); e != nil {
 				failed = true
-				fmt.Fprintln(os.Stderr, "state:", e)
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "State update failed for %s: %v\n", d.Path, e)
+				continue
 			}
+			uploaded++
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Uploaded successfully: %s\n", i+1, len(x.Documents), d.Path)
+		}
+		if dry {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Dry run complete: %d would upload, %d unchanged. No remote or state changes made.\n", pending, len(x.Documents)-pending)
+		} else {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Push complete: %d uploaded, %d unchanged.\n", uploaded, unchanged)
 		}
 		if failed {
 			return fmt.Errorf("one or more uploads failed")
