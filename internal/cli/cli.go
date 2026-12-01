@@ -101,7 +101,7 @@ func root() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		syn, pending, modified, missing := 0, 0, 0, 0
+		syn, pending, newDocs, modified, missing := 0, 0, 0, 0, 0
 		var remote *loom.Client
 		if len(s.Entries) > 0 {
 			for _, name := range []string{"LOOM_URL", "LOOM_ORG", "LOOM_NAMESPACE"} {
@@ -114,6 +114,7 @@ func root() *cobra.Command {
 		for _, d := range x.Documents {
 			v, ok := s.Entries[d.Path]
 			if !ok {
+				newDocs++
 				pending++
 			} else if v.Hash != d.Hash {
 				modified++
@@ -131,7 +132,7 @@ func root() *cobra.Command {
 				}
 			}
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Approved %d | synchronized %d | pending %d | modified %d | missing remotely %d\n", len(x.Documents), syn, pending, modified, missing)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Vault: %d approved\nLoom: %d present, %d missing\nPending upload: %d (%d new, %d modified, %d restore)\n", len(x.Documents), syn, missing, pending, newDocs, modified, missing)
 		return nil
 	}})
 	r.AddCommand(&cobra.Command{Use: "push", RunE: func(cmd *cobra.Command, _ []string) error {

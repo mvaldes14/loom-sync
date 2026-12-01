@@ -94,7 +94,7 @@ func TestStatusReportsRemoteDeletion(t *testing.T) {
 	if err := cmd.ExecuteContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "pending 1") || !strings.Contains(out.String(), "missing remotely 1") {
+	if !strings.Contains(out.String(), "Pending upload: 1 (0 new, 0 modified, 1 restore)") || !strings.Contains(out.String(), "Loom: 0 present, 1 missing") {
 		t.Fatalf("status did not report remote deletion: %s", out.String())
 	}
 }
