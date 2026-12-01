@@ -13,6 +13,7 @@ jobs:
   go-ci:
     uses: mvaldes14/gh-actions/.github/workflows/go-ci.yml@main
     with:
+      go-version: "1.22"
       race: true
       coverage: true
       lint: true

@@ -44,11 +44,13 @@ func (c *Client) Call(ctx context.Context, op string, in, out any) error {
 			last = e
 		} else {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-			resp.Body.Close()
+			if closeErr := resp.Body.Close(); closeErr != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return closeErr
+			}
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return json.Unmarshal(body, out)
 			}
-			last = fmt.Errorf("Loom %s returned HTTP %d", op, resp.StatusCode)
+			last = fmt.Errorf("loom %s returned HTTP %d", op, resp.StatusCode)
 			if resp.StatusCode < 500 && resp.StatusCode != 429 {
 				return last
 			}
