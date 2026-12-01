@@ -92,7 +92,7 @@ func root() *cobra.Command {
 		}
 		return nil
 	}})
-	r.AddCommand(&cobra.Command{Use: "status", RunE: func(*cobra.Command, []string) error {
+	r.AddCommand(&cobra.Command{Use: "status", RunE: func(cmd *cobra.Command, _ []string) error {
 		x, e := scan()
 		if e != nil {
 			return e
@@ -101,18 +101,37 @@ func root() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		syn, pending, modified := 0, 0, 0
+		syn, pending, modified, missing := 0, 0, 0, 0
+		var remote *loom.Client
+		if len(s.Entries) > 0 {
+			for _, name := range []string{"LOOM_URL", "LOOM_ORG", "LOOM_NAMESPACE"} {
+				if os.Getenv(name) == "" {
+					return fmt.Errorf("%s is required for remote status", name)
+				}
+			}
+			remote = loom.New(os.Getenv("LOOM_URL"), os.Getenv("LOOM_API_KEY"), os.Getenv("LOOM_ORG"), os.Getenv("LOOM_NAMESPACE"))
+		}
 		for _, d := range x.Documents {
 			v, ok := s.Entries[d.Path]
 			if !ok {
 				pending++
-			} else if v.Hash == d.Hash {
-				syn++
-			} else {
+			} else if v.Hash != d.Hash {
 				modified++
+				pending++
+			} else {
+				found, err := remote.Exists(cmd.Context(), v.SourceURI)
+				if err != nil {
+					return fmt.Errorf("check remote document %s: %w", d.Path, err)
+				}
+				if !found {
+					missing++
+					pending++
+				} else {
+					syn++
+				}
 			}
 		}
-		fmt.Printf("Approved %d | synchronized %d | pending %d | modified %d\n", len(x.Documents), syn, pending, modified)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Approved %d | synchronized %d | pending %d | modified %d | missing remotely %d\n", len(x.Documents), syn, pending, modified, missing)
 		return nil
 	}})
 	r.AddCommand(&cobra.Command{Use: "push", RunE: func(cmd *cobra.Command, _ []string) error {
@@ -147,9 +166,18 @@ func root() *cobra.Command {
 		for i, d := range x.Documents {
 			old, ok := s.Entries[d.Path]
 			if ok && old.Hash == d.Hash {
-				unchanged++
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Unchanged: %s\n", i+1, len(x.Documents), d.Path)
-				continue
+				found, checkErr := c.Exists(cmd.Context(), old.SourceURI)
+				if checkErr != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Remote check failed: %s: %v\n", d.Path, checkErr)
+					failed = true
+					continue
+				}
+				if found {
+					unchanged++
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Unchanged (present in Loom): %s\n", i+1, len(x.Documents), d.Path)
+					continue
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Missing in Loom; restoring: %s\n", i+1, len(x.Documents), d.Path)
 			}
 			if dry {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Would publish: %s\n", i+1, len(x.Documents), d.Path)

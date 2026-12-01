@@ -22,8 +22,8 @@ loom-sync prune                 # preview
 loom-sync prune --apply         # soft-delete, explicit
 ```
 
-See `.env.example`. State lives under the OS user config directory, scoped by vault and Loom destination; override with `LOOM_SYNC_STATE_DIR`. State writes are atomic. Credentials/content are never stored in state. `push --dry-run` makes no state or network writes. Scan parse errors skip those documents; incomplete filesystem traversal blocks push/prune.
+See `.env.example`. State lives under the OS user config directory, scoped by vault and Loom destination; override with `LOOM_SYNC_STATE_DIR`. State writes are atomic. Credentials/content are never stored in state. `status` and `push` check locally tracked documents with `knowledge.get`, so remotely deleted documents show as missing and push restores them by upserting the same source URI. `push --dry-run` may make read-only remote checks but performs no writes. Scan parse errors skip those documents; incomplete filesystem traversal blocks push/prune.
 
 ## Limitations
 
-Path-based `obsidian://vault/...` identity; no rename matching yet, remote listing/orphan discovery unavailable, and no remote status reconciliation. State records only locally known publications. Loom API responses are reported without logging request content; retries cover transient HTTP errors and rate limits. TLS uses Go defaults. Collection assignment is not implemented because current Loom knowledge API has no collection parameter. Integration tests do not require Loom.
+Path-based `obsidian://vault/...` identity; no rename matching or remote listing/orphan discovery. Remote checks cover only URIs recorded in local state; they cannot discover documents added outside loom-sync. Loom API responses are reported without logging request content; retries cover transient HTTP errors and rate limits. TLS uses Go defaults. Collection assignment is not implemented because current Loom knowledge API has no collection parameter. Integration tests do not require Loom.

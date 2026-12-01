@@ -23,6 +23,10 @@ type Result struct {
 	SourceURI string `json:"source_uri"`
 }
 
+type DocumentStatus struct {
+	Found bool `json:"found"`
+}
+
 func New(url, key, org, ns string) *Client {
 	return &Client{url, key, org, ns, &http.Client{Timeout: 30 * time.Second}}
 }
@@ -79,6 +83,12 @@ func (c *Client) Call(ctx context.Context, op string, in, out any) error {
 	}
 	return last
 }
+func (c *Client) Exists(ctx context.Context, uri string) (bool, error) {
+	var result DocumentStatus
+	err := c.Call(ctx, "knowledge.get", map[string]any{"org": c.Org, "namespace": c.Namespace, "source_uri": uri}, &result)
+	return result.Found, err
+}
+
 func (c *Client) Upsert(ctx context.Context, uri, title, content string) (Result, error) {
 	rel := strings.TrimPrefix(uri, "obsidian://vault/")
 	in := map[string]any{"org": c.Org, "namespace": c.Namespace, "source_uri": uri, "title": title, "content": content, "original_bytes_b64": base64.StdEncoding.EncodeToString([]byte(content)), "original_filename": path.Base(rel), "blob_content_type": "text/markdown", "source_class": "imported", "metadata": map[string]string{"source": "Obsidian", "publisher": "loom-sync", "relative_path": rel, "content_checksum": fmt.Sprintf("%x", sha256.Sum256([]byte(content)))}}

@@ -8,6 +8,25 @@ import (
 	"testing"
 )
 
+func TestExistsUsesKnowledgeGet(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/knowledge.get" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"found":false,"source_uri":"obsidian://vault/a.md"}`))
+	}))
+	defer server.Close()
+	client := New(server.URL, "", "org", "ns")
+	client.HTTP = server.Client()
+	found, err := client.Exists(context.Background(), "obsidian://vault/a.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found {
+		t.Fatal("expected missing document")
+	}
+}
+
 func TestUpsertRequestAndRetry(t *testing.T) {
 	n := 0
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
