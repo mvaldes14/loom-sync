@@ -1,0 +1,201 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+	"loom-sync/internal/loom"
+	"loom-sync/internal/state"
+	"loom-sync/internal/vault"
+)
+
+func Execute() {
+	if e := root().Execute(); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+}
+func root() *cobra.Command {
+	var dry bool
+	r := &cobra.Command{Use: "loom-sync", SilenceUsage: true}
+	r.PersistentFlags().BoolVar(&dry, "dry-run", false, "preview without writing")
+	scan := func() (vault.Result, error) {
+		p := os.Getenv("OBSIDIAN_VAULT_PATH")
+		if p == "" {
+			return vault.Result{}, fmt.Errorf("OBSIDIAN_VAULT_PATH is required")
+		}
+		return vault.Scan(p), nil
+	}
+	statePath := func() (string, error) {
+		if p := os.Getenv("LOOM_SYNC_STATE_DIR"); p != "" {
+			return filepath.Join(p, "state.json"), nil
+		}
+		d, e := os.UserConfigDir()
+		if e != nil {
+			return "", e
+		}
+		vaultPath, _ := filepath.Abs(os.Getenv("OBSIDIAN_VAULT_PATH"))
+		dest := os.Getenv("LOOM_URL") + "/" + os.Getenv("LOOM_ORG") + "/" + os.Getenv("LOOM_NAMESPACE")
+		return filepath.Join(d, "loom-sync", fmt.Sprintf("%x", []byte(vaultPath+dest)), "state.json"), nil
+	}
+	load := func() (state.Store, string, error) {
+		p, e := statePath()
+		if e != nil {
+			return state.Store{}, "", e
+		}
+		s, e := state.Load(p)
+		return s, p, e
+	}
+	r.AddCommand(&cobra.Command{Use: "scan", RunE: func(*cobra.Command, []string) error {
+		x, e := scan()
+		if e != nil {
+			return e
+		}
+		fmt.Printf("Markdown: %d\nApproved: %d\nExcluded: %d\nInvalid frontmatter: %d\n", x.Markdown, len(x.Documents), x.Excluded, x.Invalid)
+		for _, d := range x.Documents {
+			fmt.Println(d.Path)
+		}
+		for _, e := range x.Errors {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		return nil
+	}})
+	r.AddCommand(&cobra.Command{Use: "diff", RunE: func(*cobra.Command, []string) error {
+		x, e := scan()
+		if e != nil {
+			return e
+		}
+		s, _, e := load()
+		if e != nil {
+			return e
+		}
+		seen := map[string]bool{}
+		for _, d := range x.Documents {
+			seen[d.Path] = true
+			old, ok := s.Entries[d.Path]
+			switch {
+			case !ok:
+				fmt.Println("New", d.Path)
+			case old.Hash != d.Hash:
+				fmt.Println("Modified", d.Path)
+			default:
+				fmt.Println("Unchanged", d.Path)
+			}
+		}
+		for p := range s.Entries {
+			if !seen[p] {
+				fmt.Println("Unpublished/deleted", p)
+			}
+		}
+		return nil
+	}})
+	r.AddCommand(&cobra.Command{Use: "status", RunE: func(*cobra.Command, []string) error {
+		x, e := scan()
+		if e != nil {
+			return e
+		}
+		s, _, e := load()
+		if e != nil {
+			return e
+		}
+		syn, pending, modified := 0, 0, 0
+		for _, d := range x.Documents {
+			v, ok := s.Entries[d.Path]
+			if !ok {
+				pending++
+			} else if v.Hash == d.Hash {
+				syn++
+			} else {
+				modified++
+			}
+		}
+		fmt.Printf("Approved %d | synchronized %d | pending %d | modified %d\n", len(x.Documents), syn, pending, modified)
+		return nil
+	}})
+	r.AddCommand(&cobra.Command{Use: "push", RunE: func(cmd *cobra.Command, _ []string) error {
+		x, e := scan()
+		if e != nil {
+			return e
+		}
+		if !x.Complete {
+			return fmt.Errorf("vault scan incomplete; refusing push")
+		}
+		s, p, e := load()
+		if e != nil {
+			return e
+		}
+		for _, name := range []string{"LOOM_URL", "LOOM_ORG", "LOOM_NAMESPACE"} {
+			if os.Getenv(name) == "" {
+				return fmt.Errorf("%s is required", name)
+			}
+		}
+		c := loom.New(os.Getenv("LOOM_URL"), os.Getenv("LOOM_API_KEY"), os.Getenv("LOOM_ORG"), os.Getenv("LOOM_NAMESPACE"))
+		failed := false
+		for _, d := range x.Documents {
+			old, ok := s.Entries[d.Path]
+			if ok && old.Hash == d.Hash {
+				continue
+			}
+			if dry {
+				fmt.Println("Would publish", d.Path)
+				continue
+			}
+			out, e := c.Upsert(cmd.Context(), d.SourceURI, d.Title, d.Content)
+			if e != nil {
+				fmt.Fprintln(os.Stderr, d.Path, e)
+				failed = true
+				continue
+			}
+			s.Entries[d.Path] = state.Entry{Path: d.Path, SourceURI: d.SourceURI, DocumentID: out.DocID, Hash: d.Hash, SyncedAt: time.Now().UTC()}
+			if e = state.Save(p, s); e != nil {
+				failed = true
+				fmt.Fprintln(os.Stderr, "state:", e)
+			}
+		}
+		if failed {
+			return fmt.Errorf("one or more uploads failed")
+		}
+		return nil
+	}})
+	prune := &cobra.Command{Use: "prune", RunE: func(cmd *cobra.Command, _ []string) error {
+		apply, _ := cmd.Flags().GetBool("apply")
+		x, e := scan()
+		if e != nil {
+			return e
+		}
+		if !x.Complete {
+			return fmt.Errorf("vault scan incomplete; refusing prune")
+		}
+		s, p, e := load()
+		if e != nil {
+			return e
+		}
+		approved := map[string]bool{}
+		for _, d := range x.Documents {
+			approved[d.Path] = true
+		}
+		for n, v := range s.Entries {
+			if approved[n] {
+				continue
+			}
+			fmt.Println("Prune", n)
+			if apply && !dry {
+				c := loom.New(os.Getenv("LOOM_URL"), os.Getenv("LOOM_API_KEY"), os.Getenv("LOOM_ORG"), os.Getenv("LOOM_NAMESPACE"))
+				if e = c.Delete(cmd.Context(), v.SourceURI); e != nil {
+					return e
+				}
+				delete(s.Entries, n)
+			}
+		}
+		if apply && !dry {
+			return state.Save(p, s)
+		}
+		return nil
+	}}
+	prune.Flags().Bool("apply", false, "delete listed documents remotely")
+	r.AddCommand(prune)
+	return r
+}
