@@ -77,6 +77,8 @@ func root() *cobra.Command {
 					s, e = state.Load(legacyPath)
 				}
 			}
+		} else if statErr != nil {
+			return s, p, statErr
 		}
 		return s, p, e
 	}
@@ -272,7 +274,7 @@ func root() *cobra.Command {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Uploaded successfully: %s\n", i+1, len(x.Documents), d.Path)
 		}
 		if dry {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Dry run complete: %d would upload (%d new, %d modified, %d restore), %d unchanged. No remote or state writes made.\n", pending, newDocs, modified, restore, unchanged)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Dry run complete: %d would upload (%d new, %d modified, %d restore), %d unchanged. Remote checks performed; no writes made.\n", pending, newDocs, modified, restore, unchanged)
 		} else {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Push complete: %d uploaded, %d unchanged.\n", uploaded, unchanged)
 		}
