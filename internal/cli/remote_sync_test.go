@@ -22,12 +22,6 @@ func TestPushRestoresDocumentDeletedRemotely(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vaultDir, "guide.md"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stateDir := filepath.Join(t.TempDir(), "state")
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
-	store := state.Store{Version: 1, Entries: map[string]state.Entry{"guide.md": {Path: "guide.md", SourceURI: "obsidian://vault/guide.md", Hash: hash, SyncedAt: time.Now().UTC()}}}
-	if err := state.Save(filepath.Join(stateDir, "state.json"), store); err != nil {
-		t.Fatal(err)
-	}
 	getCalls, upsertCalls := 0, 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -42,6 +36,13 @@ func TestPushRestoresDocumentDeletedRemotely(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	store := state.Store{Version: 1, Entries: map[string]state.Entry{"guide.md": {Path: "guide.md", SourceURI: "obsidian://vault/guide.md", Hash: hash, SyncedAt: time.Now().UTC()}}}
+	stateFile := testScopedStateFile(stateDir, vaultDir, server.URL)
+	if err := state.Save(stateFile, store); err != nil {
+		t.Fatal(err)
+	}
 	setRemoteTestEnv(t, vaultDir, stateDir, server.URL)
 	cmd := root()
 	cmd.SetArgs([]string{"push"})
@@ -57,7 +58,7 @@ func TestPushRestoresDocumentDeletedRemotely(t *testing.T) {
 	if !strings.Contains(out.String(), "Missing in Loom; restoring") || !strings.Contains(out.String(), "Uploaded successfully") {
 		t.Fatalf("missing progress: %s", out.String())
 	}
-	saved, err := state.Load(filepath.Join(stateDir, "state.json"))
+	saved, err := state.Load(stateFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +73,6 @@ func TestStatusReportsRemoteDeletion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vaultDir, "guide.md"), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stateDir := filepath.Join(t.TempDir(), "state")
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
-	store := state.Store{Version: 1, Entries: map[string]state.Entry{"guide.md": {Path: "guide.md", SourceURI: "obsidian://vault/guide.md", Hash: hash}}}
-	if err := state.Save(filepath.Join(stateDir, "state.json"), store); err != nil {
-		t.Fatal(err)
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/knowledge.get" {
 			http.NotFound(w, r)
@@ -86,6 +81,12 @@ func TestStatusReportsRemoteDeletion(t *testing.T) {
 		_, _ = w.Write([]byte(`{"found":false}`))
 	}))
 	defer server.Close()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	store := state.Store{Version: 1, Entries: map[string]state.Entry{"guide.md": {Path: "guide.md", SourceURI: "obsidian://vault/guide.md", Hash: hash}}}
+	if err := state.Save(testScopedStateFile(stateDir, vaultDir, server.URL), store); err != nil {
+		t.Fatal(err)
+	}
 	setRemoteTestEnv(t, vaultDir, stateDir, server.URL)
 	cmd := root()
 	cmd.SetArgs([]string{"status"})
@@ -97,6 +98,10 @@ func TestStatusReportsRemoteDeletion(t *testing.T) {
 	if !strings.Contains(out.String(), "Pending upload: 1 (0 new, 0 modified, 1 restore)") || !strings.Contains(out.String(), "Loom: 0 present, 1 missing") {
 		t.Fatalf("status did not report remote deletion: %s", out.String())
 	}
+}
+
+func testScopedStateFile(stateDir, vaultDir, url string) string {
+	return scopedStatePath(stateDir, vaultDir, url+"/org/ns/")
 }
 
 func setRemoteTestEnv(t *testing.T, vaultDir, stateDir, url string) {

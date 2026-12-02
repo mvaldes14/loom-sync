@@ -56,7 +56,7 @@ func TestUpsertRequestAndRetry(t *testing.T) {
 	defer s.Close()
 	c := New(s.URL, "secret", "org", "ns")
 	c.HTTP = s.Client()
-	out, e := c.Upsert(context.Background(), "obsidian://vault/a.md", "A", "# A")
+	out, e := c.Upsert(context.Background(), "obsidian://vault/a.md", "a.md", "A", "# A")
 	if e != nil {
 		t.Fatal(e)
 	}

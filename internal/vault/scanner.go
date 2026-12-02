@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,7 +19,9 @@ type Result struct {
 	Complete                    bool
 }
 
-func Scan(root string) Result {
+func Scan(root string) Result { return ScanWithID(root, "") }
+
+func ScanWithID(root, vaultID string) Result {
 	r := Result{Complete: true}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -68,7 +71,11 @@ func Scan(root string) Result {
 			title = strings.TrimSuffix(path.Base(rel), path.Ext(rel))
 		}
 		h := fmt.Sprintf("%x", sha256.Sum256(b))
-		r.Documents = append(r.Documents, Document{Path: rel, SourceURI: "obsidian://vault/" + rel, Title: title, Content: string(b), Hash: h})
+		sourceURI := "obsidian://vault/" + rel
+		if vaultID != "" {
+			sourceURI = "obsidian://vault/" + url.PathEscape(vaultID) + "/" + rel
+		}
+		r.Documents = append(r.Documents, Document{Path: rel, SourceURI: sourceURI, Title: title, Content: string(b), Hash: h})
 		return nil
 	})
 	if err != nil {
