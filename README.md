@@ -19,9 +19,10 @@ set -a; . ./.env; set +a
 | `LOOM_ORG` | Same Loom operations | Loom organization/tenant. Use `org` from `GET $LOOM_URL/v1/whoami` when authenticated. |
 | `LOOM_NAMESPACE` | Same Loom operations | Target Loom namespace. This is distinct from the organization. |
 | `LOOM_API_KEY` | Only when Loom requires authentication | Bearer token. Leave unset for auth-off deployments. |
-| `LOOM_SYNC_STATE_DIR` | Optional | Override directory for `state.json`. |
+| `LOOM_VAULT_ID` | Optional | Stable ID embedded in source URIs to distinguish vaults sharing a namespace. Unset preserves legacy URIs. Set before first publish; changing it later changes document identity. |
+| `LOOM_SYNC_STATE_DIR` | Optional | Override root directory for state; loom-sync creates a fixed-length hashed scope directory inside it. |
 
-`scan` and `diff` only need `OBSIDIAN_VAULT_PATH`. `status` needs Loom settings when local sync state contains published documents. `LOOM_COLLECTION` is currently unused because Loom's verified knowledge operations do not accept collection assignment. `LOG_LEVEL` is not currently consumed.
+`scan` and `diff` only need `OBSIDIAN_VAULT_PATH`. `status` needs Loom settings when local sync state contains published documents. When multiple vaults publish into one namespace, assign each a distinct, stable `LOOM_VAULT_ID` (for example `work` and `personal`). The ID is optional to preserve existing `obsidian://vault/<path>` URIs when unset. Configure an ID before publishing; changing it later creates new document identities and leaves the previous URI to clean up separately. `LOOM_COLLECTION` is currently unused because Loom's verified knowledge operations do not accept collection assignment. `LOG_LEVEL` is not currently consumed.
 
 Example:
 
@@ -30,6 +31,7 @@ export OBSIDIAN_VAULT_PATH="$HOME/Documents/Obsidian"
 export LOOM_URL="https://loom.example.com"
 export LOOM_ORG="your-org"             # org field from /v1/whoami
 export LOOM_NAMESPACE="your-namespace" # e.g. local
+export LOOM_VAULT_ID="work"            # optional; required to distinguish same-path docs across vaults
 export LOOM_API_KEY="..."              # only if auth is enabled
 ```
 
@@ -53,7 +55,7 @@ loom-sync prune                 # preview
 loom-sync prune --apply         # soft-delete, explicit
 ```
 
-See `.env.example`. State lives under the OS user config directory, scoped by vault and Loom destination; override with `LOOM_SYNC_STATE_DIR`. State writes are atomic. Credentials/content are never stored in state. `status` and `push` check locally tracked documents with `knowledge.get`, so remotely deleted documents show as missing and push restores them by upserting the same source URI. `push --dry-run` may make read-only remote checks but performs no writes. Scan parse errors skip those documents; incomplete filesystem traversal blocks push/prune.
+See `.env.example`. State lives under the OS user config directory, scoped by vault and Loom destination with a fixed-length SHA256 directory name; `LOOM_SYNC_STATE_DIR` overrides the root. State writes are atomic and push/prune writers acquire a cross-process lock before reading and updating state. Credentials/content are never stored in state. `status` and `push` check locally tracked documents with `knowledge.get`, so remotely deleted documents show as missing and push restores them by upserting the same source URI. `push --dry-run` may make read-only remote checks but performs no writes. Scan parse errors skip those documents; incomplete filesystem traversal blocks push/prune.
 
 ## Limitations
 

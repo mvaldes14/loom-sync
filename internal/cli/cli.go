@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,11 @@ import (
 	"loom-sync/internal/state"
 	"loom-sync/internal/vault"
 )
+
+func scopedStatePath(baseDir, vaultPath, destination string) string {
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(vaultPath+destination)))
+	return filepath.Join(baseDir, scope, "state.json")
+}
 
 func Execute() {
 	if e := root().Execute(); e != nil {
@@ -27,19 +33,23 @@ func root() *cobra.Command {
 		if p == "" {
 			return vault.Result{}, fmt.Errorf("OBSIDIAN_VAULT_PATH is required")
 		}
-		return vault.Scan(p), nil
+		return vault.ScanWithID(p, os.Getenv("LOOM_VAULT_ID")), nil
 	}
 	statePath := func() (string, error) {
-		if p := os.Getenv("LOOM_SYNC_STATE_DIR"); p != "" {
-			return filepath.Join(p, "state.json"), nil
+		baseDir := os.Getenv("LOOM_SYNC_STATE_DIR")
+		if baseDir == "" {
+			configDir, e := os.UserConfigDir()
+			if e != nil {
+				return "", e
+			}
+			baseDir = filepath.Join(configDir, "loom-sync")
 		}
-		d, e := os.UserConfigDir()
+		vaultPath, e := filepath.Abs(os.Getenv("OBSIDIAN_VAULT_PATH"))
 		if e != nil {
 			return "", e
 		}
-		vaultPath, _ := filepath.Abs(os.Getenv("OBSIDIAN_VAULT_PATH"))
-		dest := os.Getenv("LOOM_URL") + "/" + os.Getenv("LOOM_ORG") + "/" + os.Getenv("LOOM_NAMESPACE")
-		return filepath.Join(d, "loom-sync", fmt.Sprintf("%x", []byte(vaultPath+dest)), "state.json"), nil
+		dest := os.Getenv("LOOM_URL") + "/" + os.Getenv("LOOM_ORG") + "/" + os.Getenv("LOOM_NAMESPACE") + "/" + os.Getenv("LOOM_VAULT_ID")
+		return scopedStatePath(baseDir, vaultPath, dest), nil
 	}
 	load := func() (state.Store, string, error) {
 		p, e := statePath()
@@ -47,6 +57,27 @@ func root() *cobra.Command {
 			return state.Store{}, "", e
 		}
 		s, e := state.Load(p)
+		if e != nil {
+			return state.Store{}, p, e
+		}
+		if _, statErr := os.Stat(p); os.IsNotExist(statErr) {
+			legacyPath := ""
+			vaultPath, absErr := filepath.Abs(os.Getenv("OBSIDIAN_VAULT_PATH"))
+			if absErr != nil {
+				return s, p, absErr
+			}
+			if override := os.Getenv("LOOM_SYNC_STATE_DIR"); override != "" {
+				legacyPath = filepath.Join(override, "state.json")
+			} else if configDir, configErr := os.UserConfigDir(); configErr == nil {
+				legacyDest := os.Getenv("LOOM_URL") + "/" + os.Getenv("LOOM_ORG") + "/" + os.Getenv("LOOM_NAMESPACE")
+				legacyPath = filepath.Join(configDir, "loom-sync", fmt.Sprintf("%x", []byte(vaultPath+legacyDest)), "state.json")
+			}
+			if legacyPath != "" {
+				if _, legacyErr := os.Stat(legacyPath); legacyErr == nil {
+					s, e = state.Load(legacyPath)
+				}
+			}
+		}
 		return s, p, e
 	}
 	r.AddCommand(&cobra.Command{Use: "scan", RunE: func(*cobra.Command, []string) error {
@@ -61,12 +92,18 @@ func root() *cobra.Command {
 		for _, e := range x.Errors {
 			fmt.Fprintln(os.Stderr, e)
 		}
+		if !x.Complete {
+			return fmt.Errorf("vault scan incomplete")
+		}
 		return nil
 	}})
 	r.AddCommand(&cobra.Command{Use: "diff", RunE: func(*cobra.Command, []string) error {
 		x, e := scan()
 		if e != nil {
 			return e
+		}
+		if !x.Complete {
+			return fmt.Errorf("vault scan incomplete; refusing to classify documents")
 		}
 		s, _, e := load()
 		if e != nil {
@@ -97,6 +134,9 @@ func root() *cobra.Command {
 		if e != nil {
 			return e
 		}
+		if !x.Complete {
+			return fmt.Errorf("vault scan incomplete; refusing to report status")
+		}
 		s, _, e := load()
 		if e != nil {
 			return e
@@ -116,7 +156,7 @@ func root() *cobra.Command {
 			if !ok {
 				newDocs++
 				pending++
-			} else if v.Hash != d.Hash {
+			} else if v.Hash != d.Hash || v.SourceURI != d.SourceURI {
 				modified++
 				pending++
 			} else {
@@ -144,40 +184,71 @@ func root() *cobra.Command {
 		if !x.Complete {
 			return fmt.Errorf("vault scan incomplete; refusing push")
 		}
-		s, p, e := load()
-		if e != nil {
-			return e
-		}
 		for _, name := range []string{"LOOM_URL", "LOOM_ORG", "LOOM_NAMESPACE"} {
 			if os.Getenv(name) == "" {
 				return fmt.Errorf("%s is required", name)
 			}
 		}
-		c := loom.New(os.Getenv("LOOM_URL"), os.Getenv("LOOM_API_KEY"), os.Getenv("LOOM_ORG"), os.Getenv("LOOM_NAMESPACE"))
-		pending := 0
-		for _, d := range x.Documents {
-			old, ok := s.Entries[d.Path]
-			if !ok || old.Hash != d.Hash {
-				pending++
+		s, p, e := load()
+		if e != nil {
+			return e
+		}
+		if !dry {
+			release, lockErr := state.Lock(cmd.Context(), p)
+			if lockErr != nil {
+				return lockErr
+			}
+			defer func() { _ = release() }()
+			s, p, e = load() // Reload after acquiring lock; another run may have finished first.
+			if e != nil {
+				return e
 			}
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scan complete: %d approved, %d pending upload, %d unchanged.\n", len(x.Documents), pending, len(x.Documents)-pending)
+		c := loom.New(os.Getenv("LOOM_URL"), os.Getenv("LOOM_API_KEY"), os.Getenv("LOOM_ORG"), os.Getenv("LOOM_NAMESPACE"))
+		needsUpload := make(map[string]bool)
+		remoteMissing := make(map[string]bool)
+		remoteCheckFailed := make(map[string]bool)
+		newDocs, modified, restore, unchanged := 0, 0, 0, 0
 		failed := false
-		uploaded, unchanged := 0, 0
-		for i, d := range x.Documents {
+		for _, d := range x.Documents {
 			old, ok := s.Entries[d.Path]
-			if ok && old.Hash == d.Hash {
-				found, checkErr := c.Exists(cmd.Context(), old.SourceURI)
-				if checkErr != nil {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Remote check failed: %s: %v\n", d.Path, checkErr)
-					failed = true
-					continue
-				}
-				if found {
-					unchanged++
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Unchanged (present in Loom): %s\n", i+1, len(x.Documents), d.Path)
-					continue
-				}
+			if !ok {
+				newDocs++
+				needsUpload[d.Path] = true
+				continue
+			}
+			if old.Hash != d.Hash || old.SourceURI != d.SourceURI {
+				modified++
+				needsUpload[d.Path] = true
+				continue
+			}
+			found, checkErr := c.Exists(cmd.Context(), old.SourceURI)
+			if checkErr != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Remote check failed: %s: %v\n", d.Path, checkErr)
+				remoteCheckFailed[d.Path] = true
+				failed = true
+				continue
+			}
+			if !found {
+				restore++
+				remoteMissing[d.Path] = true
+				needsUpload[d.Path] = true
+			} else {
+				unchanged++
+			}
+		}
+		pending := newDocs + modified + restore
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scan complete: %d approved, %d pending (%d new, %d modified, %d restore), %d unchanged.\n", len(x.Documents), pending, newDocs, modified, restore, unchanged)
+		uploaded := 0
+		for i, d := range x.Documents {
+			if remoteCheckFailed[d.Path] {
+				continue
+			}
+			if !needsUpload[d.Path] {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Unchanged (present in Loom): %s\n", i+1, len(x.Documents), d.Path)
+				continue
+			}
+			if remoteMissing[d.Path] {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Missing in Loom; restoring: %s\n", i+1, len(x.Documents), d.Path)
 			}
 			if dry {
@@ -185,7 +256,7 @@ func root() *cobra.Command {
 				continue
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Uploading: %s\n", i+1, len(x.Documents), d.Path)
-			out, e := c.Upsert(cmd.Context(), d.SourceURI, d.Title, d.Content)
+			out, e := c.Upsert(cmd.Context(), d.SourceURI, d.Path, d.Title, d.Content)
 			if e != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Upload failed: %s: %v\n", d.Path, e)
 				failed = true
@@ -201,7 +272,7 @@ func root() *cobra.Command {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "[%d/%d] Uploaded successfully: %s\n", i+1, len(x.Documents), d.Path)
 		}
 		if dry {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Dry run complete: %d would upload, %d unchanged. No remote or state changes made.\n", pending, len(x.Documents)-pending)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Dry run complete: %d would upload (%d new, %d modified, %d restore), %d unchanged. No remote or state writes made.\n", pending, newDocs, modified, restore, unchanged)
 		} else {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Push complete: %d uploaded, %d unchanged.\n", uploaded, unchanged)
 		}
@@ -219,9 +290,27 @@ func root() *cobra.Command {
 		if !x.Complete {
 			return fmt.Errorf("vault scan incomplete; refusing prune")
 		}
+		if apply && !dry {
+			for _, name := range []string{"LOOM_URL", "LOOM_ORG", "LOOM_NAMESPACE"} {
+				if os.Getenv(name) == "" {
+					return fmt.Errorf("%s is required for prune --apply", name)
+				}
+			}
+		}
 		s, p, e := load()
 		if e != nil {
 			return e
+		}
+		if apply && !dry {
+			release, lockErr := state.Lock(cmd.Context(), p)
+			if lockErr != nil {
+				return lockErr
+			}
+			defer func() { _ = release() }()
+			s, p, e = load()
+			if e != nil {
+				return e
+			}
 		}
 		approved := map[string]bool{}
 		for _, d := range x.Documents {

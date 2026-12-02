@@ -26,6 +26,17 @@ func TestScanNestedAndExcludesHidden(t *testing.T) {
 		t.Fatalf("unexpected document: %+v", d)
 	}
 }
+func TestVaultIDDisambiguatesSourceURI(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "same.md"), []byte("---\nloom: true\n---\ntext"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := ScanWithID(root, "work-vault")
+	if len(got.Documents) != 1 || got.Documents[0].SourceURI != "obsidian://vault/work-vault/same.md" {
+		t.Fatalf("unexpected source URI: %+v", got.Documents)
+	}
+}
+
 func TestSymlinkNotFollowed(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
