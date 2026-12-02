@@ -37,6 +37,13 @@ func TestVaultIDDisambiguatesSourceURI(t *testing.T) {
 	}
 }
 
+func TestVaultIDRejectsPathSeparators(t *testing.T) {
+	got := ScanWithID(t.TempDir(), "work/vault")
+	if got.Complete || len(got.Errors) != 1 {
+		t.Fatalf("expected invalid vault ID result: %+v", got)
+	}
+}
+
 func TestSymlinkNotFollowed(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

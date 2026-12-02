@@ -39,6 +39,9 @@ func TestPushDryRunDoesNotCallLoomOrWriteState(t *testing.T) {
 	if !bytes.Contains(out.Bytes(), []byte("Scanning vault")) || !bytes.Contains(out.Bytes(), []byte("Would publish: approved.md")) {
 		t.Fatalf("missing progress output: %s", out.String())
 	}
+	if !bytes.Contains(out.Bytes(), []byte("Remote checks performed; no writes made.")) {
+		t.Fatalf("missing dry-run summary: %s", out.String())
+	}
 	stateFile := scopedStatePath(filepath.Join(root, "state"), root, srv.URL+"/org/ns/")
 	if _, e := os.Stat(stateFile); !os.IsNotExist(e) {
 		t.Fatalf("state created: %v", e)

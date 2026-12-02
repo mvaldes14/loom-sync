@@ -23,6 +23,11 @@ func Scan(root string) Result { return ScanWithID(root, "") }
 
 func ScanWithID(root, vaultID string) Result {
 	r := Result{Complete: true}
+	if strings.ContainsAny(vaultID, `/\\`) {
+		r.Complete = false
+		r.Errors = append(r.Errors, fmt.Errorf("vault ID contains invalid path separator: %q", vaultID))
+		return r
+	}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			r.Errors = append(r.Errors, fmt.Errorf("%s: %w", p, err))
